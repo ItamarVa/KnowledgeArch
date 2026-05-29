@@ -1,0 +1,211 @@
+# KnowledgeArch -- Project Memory
+
+## Project Identity
+
+KnowledgeArch is a personal AI-powered Telegram bot agent that receives diverse content (links, articles, videos, images, text messages, forwarded messages) from any platform, processes and analyzes it with AI, researches it online, cross-references items, and delivers consolidated twice-weekly digests with audio podcasts for theoretical content and step-by-step guides for practical content.
+
+## Owner Requirements (Original Requests)
+
+### Core Purpose
+- The user sends themselves lots of links, articles, videos, and information pieces that they don't have time to go through and implement. The goal is to organize knowledge in a way that's easy to understand and implement, saving time.
+- All input enters exclusively through Telegram -- links, text, images, forwarded messages, and free-form requests.
+- The agent must be able to access content from ALL social media platforms: Facebook, YouTube, Instagram, Twitter/X, LinkedIn, TikTok, and any other source.
+
+### Processing Requirements
+- The agent should consume, process, analyze the information, research it online, extract insights, and assess relevance to the user's specific project context (context to be connected later).
+- When multiple items are received, they must ALL be analyzed in parallel, cross-referenced against each other, bundled together, and organized as one cohesive unit with recommendations and execution order -- NOT treated as independent items.
+- Information should be consumed twice a week (aggregated from half a week).
+
+### Output Requirements
+- For theoretical insights: use NotebookLM-like tools (Podcastfy chosen) to prepare audio content for listening.
+- For practical/actionable information: clear step-by-step instructions with implementation stages, including benefits and how it helps the user's projects.
+- Everything consolidated as one big digest, not separate items.
+
+### Interaction Requirements
+- Free-form natural language commands in Hebrew and English (e.g., "שלח לי את התקציר", "How many items pending?").
+- Not limited to rigid slash commands.
+
+### Deployment
+- Runs locally on the user's personal computer (always on).
+- Not on a VPS or cloud -- local machine.
+
+### Digest Delivery
+- Both automatic (scheduled at configured days/times) AND on-demand (user requests via command or natural language).
+
+### Cost Preferences
+- Prefer Google API models (easiest for user to set up).
+- Open to cheaper alternatives but NOT local models.
+- Budget-conscious but not extreme -- expected low volume (50-100 items/month).
+
+### Documentation Requirements
+- Hebrew documentation for project overview and setup guide.
+- Installation guide with clear steps and exact links to get API keys.
+
+## Architecture Decisions
+
+### Tech Stack
+- **Language**: Python 3.12+
+- **Telegram**: python-telegram-bot v22+ (async, polling mode)
+- **AI Models**: Google Gemini API (Gemini 2.5 Flash for analysis, Gemini 2.0 Flash-Lite for routing)
+- **Web Research**: Tavily API (free tier, 1000 credits/month)
+- **Database**: SQLite via aiosqlite (local, zero-config)
+- **Content Extraction**: Three-layer fallback chain:
+  - Layer 1: trafilatura (articles), yt-dlp (YouTube) -- local, free
+  - Layer 2: Jina Reader API (social media) -- free, no auth
+  - Layer 3: Playwright headless browser -- ultimate fallback with Gemini vision
+- **Audio**: Podcastfy (open-source NotebookLM alternative) with Google TTS
+- **Scheduling**: APScheduler (cron-based)
+- **Validation**: pydantic + pydantic-settings
+- **Logging**: loguru
+- **HTTP**: httpx
+
+### Why These Choices
+- SQLite over PostgreSQL: Single-user local deployment, zero config, file-based backup
+- Trafilatura over Jina Reader as primary: No API dependency, runs locally, excellent quality
+- Jina Reader for social media: Free, no authentication, handles Twitter/Instagram/Facebook by prepending r.jina.ai/ to URL
+- Playwright as last resort: Some content requires a real browser to render
+- Gemini Flash-Lite for NLP routing: Ultra-cheap (~$0.001/message) intent classification
+- APScheduler over cron: Native Python integration, runs within the bot process
+- Tavily over Gemini Search grounding: Simpler API, purpose-built for agents, generous free tier
+
+## File Structure
+
+```
+KnowledgeArch/
+  main.py                          # Entry point -- bot initialization, handlers, polling
+  requirements.txt                 # Python dependencies
+  .env.example                     # Template for API keys and configuration
+  .gitignore                       # Git ignore rules
+  README.md                        # English quick-start README
+  docs/
+    PROJECT_OVERVIEW.md            # Hebrew -- comprehensive project overview
+    SETUP_GUIDE.md                 # Hebrew -- step-by-step installation guide
+  src/
+    __init__.py
+    config.py                      # Settings (pydantic-settings from .env), paths
+    scheduler.py                   # APScheduler digest scheduling
+    bot/
+      __init__.py
+      handlers.py                  # Telegram message handlers (URL, text, photo, document, forwarded)
+      commands.py                  # Slash commands (/start, /digest, /status, /schedule)
+      nlp_router.py                # Free-form intent classifier (Gemini Flash-Lite)
+    extraction/
+      __init__.py
+      router.py                    # URL classifier + 3-layer fallback chain orchestrator
+      youtube.py                   # YouTube transcript/metadata extraction (yt-dlp)
+      article.py                   # Web article extraction (trafilatura)
+      social.py                    # Social media extraction (Jina Reader API)
+      browser.py                   # Playwright headless browser fallback + Gemini vision
+      image.py                     # Image analysis via Gemini multimodal
+    processing/
+      __init__.py
+      pipeline.py                  # Full digest pipeline orchestration
+      nodes/
+        __init__.py
+        analyze.py                 # Individual content analysis (summary, insights, topics)
+        research.py                # Web research via Tavily API
+        crossref.py                # Cross-referencing connections between items
+        relevance.py               # Relevance assessment against project context
+        classify.py                # Theory vs practice classification + priority
+        consolidate.py             # Final cohesive digest generation
+    output/
+      __init__.py
+      digest.py                    # Telegram message formatting + chunking
+      audio.py                     # Podcastfy audio podcast generation
+      action_items.py              # Step-by-step implementation guide generator
+    storage/
+      __init__.py
+      database.py                  # SQLite async CRUD (items, batches, conversations, context)
+      models.py                    # Pydantic models (KnowledgeItem, Batch, Conversation, enums)
+  data/                            # Runtime data (gitignored)
+    images/                        # Downloaded images and screenshots
+    audio/                         # Generated audio files
+    knowledge.db                   # SQLite database
+    knowledgearch.log              # Application log
+```
+
+## Database Schema
+
+### items
+- id (INTEGER PK), telegram_message_id, content_type (url/image/text/forwarded), raw_content, extracted_text, extracted_metadata (JSON), source_platform (youtube/instagram/facebook/twitter/linkedin/tiktok/article/other), status (pending/extracted/processed/failed), created_at, batch_id (FK)
+
+### batches
+- id (INTEGER PK), start_date, end_date, status (collecting/processing/delivered), digest_text, audio_path, created_at
+
+### project_context
+- id (INTEGER PK), context_text, updated_at
+
+### conversations
+- id (INTEGER PK), user_message, bot_response, intent (content/command/question), created_at
+
+## Pipeline Flow
+
+1. **Extraction** (parallel): URL items → extract_content() with 3-layer fallback; Image items → analyze_image() via Gemini
+2. **Analysis** (parallel): Each item → Gemini 2.5 Flash → {summary, key_insights, topics, content_type, relevance_score}
+3. **Research**: All topics → Tavily API → additional context and sources
+4. **Cross-Reference**: All analyses → Gemini 2.5 Flash → connections, themes, contradictions, synthesis
+5. **Classification** (parallel): Each analysis → relevance assessment + priority scoring
+6. **Consolidation**: All classified items + cross-refs + research → Gemini 2.5 Flash → cohesive digest
+7. **Audio**: If theoretical items exist → Podcastfy → podcast MP3
+8. **Delivery**: Digest text (Markdown, chunked for Telegram) + audio file → sent to user
+
+## Bot Commands
+
+- `/start` -- Welcome message with instructions
+- `/digest` -- Generate digest on-demand for accumulated items
+- `/status` -- Show pending items count and last digest date
+- `/schedule` -- Show current digest schedule
+
+## Configuration (.env)
+
+- TELEGRAM_BOT_TOKEN -- from @BotFather
+- GEMINI_API_KEY -- from aistudio.google.com
+- TAVILY_API_KEY -- from app.tavily.com
+- DIGEST_DAYS -- comma-separated days (default: sunday,wednesday)
+- DIGEST_HOUR -- 24h format (default: 09:00)
+- AUTHORIZED_USER_ID -- (optional) restrict bot to single Telegram user
+
+## API Keys Required
+
+| Service | URL | Free Tier |
+|---------|-----|-----------|
+| Telegram Bot | https://t.me/BotFather | Unlimited, free |
+| Google Gemini | https://aistudio.google.com/ | Free, no credit card, rate-limited |
+| Tavily | https://app.tavily.com/ | 1000 credits/month, no credit card |
+
+## Platform Detection
+
+The URL classifier detects platforms by domain pattern:
+- YouTube: youtube.com, youtu.be
+- Instagram: instagram.com
+- Facebook: facebook.com, fb.watch, fb.com
+- Twitter/X: twitter.com, x.com
+- LinkedIn: linkedin.com
+- TikTok: tiktok.com
+- Everything else: classified as "article"
+
+## Security
+
+- AUTHORIZED_USER_ID restricts bot to a single Telegram user (optional)
+- All API keys stored in .env (gitignored)
+- File uploads capped at 20MB
+- No production console.log or exposed secrets
+
+## Future Work (Planned)
+
+- **Project context integration**: Define specific project contexts for relevance assessment
+- **Long-term memory**: Search and access information from previous digests
+- **Enhanced podcast**: More advanced Podcastfy integration
+- **Additional integrations**: Notion, Obsidian, task management tools
+- **Improved NLP**: More sophisticated intent detection with conversation context
+
+## Development Notes
+
+- Language in user-facing docs: Hebrew
+- Language in code/comments: English
+- All Gemini calls use google-genai SDK (not langchain-google-genai for direct calls)
+- JSON responses from Gemini are parsed with markdown code-block stripping
+- Language detection: >20% Hebrew characters → respond in Hebrew
+- Extraction minimum: items with <50 chars extracted text are considered failed
+- Analysis minimum: items with <20 chars are skipped in analysis
+- Telegram message limit: ~4000 chars per message (split on section boundaries)
